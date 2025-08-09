@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Google Drive Link Checker</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = { darkMode: 'class' }
+  </script>
+  <style>
+    textarea { scroll-behavior: auto !important; }
+    .copy-feedback {
+      background-color: #4b5563; /* Tailwind gray-600 */
+      color: white;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 0.8rem;
+      position: absolute;
+      top: -30px;
+      right: 0;
+      user-select: none;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.3s ease;
+      z-index: 10;
+      white-space: nowrap;
+    }
+    .copy-feedback.show {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .copy-btn-wrapper {
+      position: relative;
+      display: inline-block;
+    }
+  </style>
+</head>
+<body class="bg-gray-50 dark:bg-gray-900 min-h-screen flex flex-col items-center py-10 px-4 transition-colors duration-300">
+  <header class="w-full max-w-3xl flex justify-between items-center mb-8 px-2 sm:px-0">
+    <h1 class="text-4xl font-semibold text-gray-900 dark:text-gray-100 select-none drop-shadow-sm">Google Drive Link Checker</h1>
+    <button id="toggleTheme" 
+      class="p-3 rounded-full bg-gray-300 dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-md hover:bg-gray-400 dark:hover:bg-gray-600 transition" 
+      aria-label="Toggle dark mode">🌙</button>
+  </header>
+
+  <main class="bg-white dark:bg-gray-800 shadow-2xl rounded-2xl p-8 w-full max-w-3xl">
+    <label for="urls" class="block text-gray-700 dark:text-gray-300 font-semibold mb-3 text-lg">Paste your URLs (one per line, any order):</label>
+    <textarea id="urls" rows="6" 
+      class="w-full p-4 border border-gray-300 rounded-lg dark:bg-gray-700 dark:text-white resize-none focus:outline-none focus:ring-4 focus:ring-blue-400 dark:focus:ring-blue-600 transition" 
+      placeholder="https://payhip.com/b/xyz
+https://drive.google.com/file/d/xyz/view?usp=sharing"></textarea>
+
+    <div class="flex gap-4 mt-6">
+      <button id="checkBtn" 
+        class="flex-1 bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-semibold py-3 rounded-lg shadow-lg transition">Check Links</button>
+      <button id="clearBtn" 
+        class="flex-1 bg-gray-400 hover:bg-gray-500 active:bg-gray-600 text-white font-semibold py-3 rounded-lg shadow-lg transition">Clear</button>
+    </div>
+
+    <div id="copyAllButtons" class="mt-4 flex justify-center gap-4 hidden">
+      <button id="copyValid" 
+        class="bg-green-600 hover:bg-green-700 active:bg-green-800 text-white font-semibold px-6 py-2 rounded-lg shadow-md transition">Copy All Valid Links</button>
+      <button id="copyInvalid" 
+        class="bg-red-600 hover:bg-red-700 active:bg-red-800 text-white font-semibold px-6 py-2 rounded-lg shadow-md transition">Copy All Invalid Links</button>
+    </div>
+
+    <div id="results" class="mt-8 space-y-6 max-h-[600px] overflow-y-auto"></div>
+  </main>
+
+  <!-- Loader -->
+  <div id="loader" 
+       class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <div class="w-14 h-14 border-4 border-white border-t-transparent rounded-full animate-spin"></div>
+  </div>
+
+<script>
+  const themeBtn = document.getElementById("toggleTheme");
+  function updateThemeIcon() {
+    if (document.documentElement.classList.contains("dark")) {
+      themeBtn.textContent = "🌞"; // sun icon for dark mode (to switch to light)
+    } else {
+      themeBtn.textContent = "🌙"; // moon icon for light mode (to switch to dark)
+    }
+  }
+  themeBtn.addEventListener("click", () => {
+    document.documentElement.classList.toggle("dark");
+    updateThemeIcon();
+  });
+  updateThemeIcon();
+
+  function decodeHtmlEntities(str) {
+    const txt = document.createElement("textarea");
+    txt.innerHTML = str;
+    return txt.value;
+  }
+
+  async function fetchWithTimeout(resource, options = {}) {
+    const { timeout = 7000 } = options;
+    const controller = new AbortController();
+    const id = setTimeout(() => controller.abort(), timeout);
+    try {
+      const response = await fetch(resource, { ...options, signal: controller.signal });
+      clearTimeout(id);
+      return response;
+    } catch (e) {
+      clearTimeout(id);
+      throw e;
+    }
+  }
+
+  async function checkDriveLink(url) {
+    try {
+      const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`;
+      const res = await fetchWithTimeout(proxyUrl);
+      if (!res.ok) return { status: "Invalid or Private" };
+      const data = await res.json();
+      const html = data.contents;
+
+      if (/file you have requested does not exist|cannot be viewed|Access denied/i.test(html)) {
+        return { status: "Invalid or Private" };
+      }
+
+      const titleMatch = html.match(/<title>(.*?)<\/title>/i);
+      if (!titleMatch) return { status: "Invalid or Private" };
+      let title = decodeHtmlEntities(titleMatch[1].trim());
+
+      if (/error|access denied|sign in/i.test(title)) {
+        return { status: "Invalid or Private" };
+      }
+
+      title = title.replace(/\s*-\s*Google Drive\s*$/i, "");
+
+      return { status: "Valid", name: title };
+    } catch {
+      return { status: "Invalid or Private" };
+    }
+  }
+
+  async function getYouTubeTitle(url) {
+    try {
+      const apiUrl = `https://noembed.com/embed?url=${encodeURIComponent(url)}`;
+      const res = await fetchWithTimeout(apiUrl);
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data.title ? decodeHtmlEntities(data.title) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function getPayhipTitle(url) {
+    try {
+      const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`;
+      const res = await fetchWithTimeout(proxyUrl);
+      if (!res.ok) return null;
+      const data = await res.json();
+      const html = data.contents;
+      const titleMatch = html.match(/<title>(.*?)<\/title>/i);
+      if (!titleMatch) return null;
+      let title = decodeHtmlEntities(titleMatch[1].trim());
+      if (/just a moment/i.test(title)) return null;
+      title = title.replace(/\s*-\s*Payhip\s*$/i, "").replace(/\s*-\s*Payhip Store\s*$/i, "");
+      return title || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function identifyLinkType(url) {
+    if (!url) return "unknown";
+    if (/drive\.google\.com\/file\/d\//i.test(url)) return "drive-file";
+    if (/drive\.google\.com\/drive\/folders\//i.test(url)) return "drive-folder";
+    if (/youtu\.be\//i.test(url) || /youtube\.com\/watch\?v=/i.test(url)) return "youtube";
+    if (/payhip\.com\/b\//i.test(url)) return "payhip";
+    return "store";
+  }
+
+  function groupLinks(lines) {
+    const storeLinks = [];
+    const driveLinks = [];
+    const others = [];
+
+    for (const line of lines) {
+      const type = identifyLinkType(line);
+      if (type === "drive-file" || type === "drive-folder") {
+        driveLinks.push({ url: line, matched: false });
+      } else if (type === "store" || type === "youtube" || type === "payhip") {
+        storeLinks.push({ url: line, type, matched: false });
+      } else {
+        others.push(line);
+      }
+    }
+
+    const resources = [];
+
+    let sIndex = 0;
+    for (const driveLink of driveLinks) {
+      let foundStore = null;
+      while (sIndex < storeLinks.length) {
+        if (!storeLinks[sIndex].matched) {
+          foundStore = storeLinks[sIndex];
+          foundStore.matched = true;
+          break;
+        }
+        sIndex++;
+      }
+      if (foundStore) {
+        driveLink.matched = true;
+        resources.push({
+          storeUrl: foundStore.url,
+          storeType: foundStore.type,
+          driveUrl: driveLink.url
+        });
+      } else {
+        resources.push({
+          storeUrl: null,
+          storeType: null,
+          driveUrl: driveLink.url
+        });
+      }
+    }
+
+    for (const store of storeLinks.filter(s => !s.matched)) {
+      resources.push({
+        storeUrl: store.url,
+        storeType: store.type,
+        driveUrl: null
+      });
+    }
+
+    for (const o of others) {
+      resources.push({
+        storeUrl: o,
+        storeType: "unknown",
+        driveUrl: null
+      });
+    }
+
+    return resources;
+  }
+
+  function createLinkElement(url) {
+    const a = document.createElement("a");
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = url;
+    a.className = "text-blue-600 hover:underline break-all";
+    return a;
+  }
+
+  // Show "Copied!" message next to a button and fade out after 2 seconds
+  function showCopiedFeedback(button) {
+    let feedback = button.parentElement.querySelector(".copy-feedback");
+    if (!feedback) {
+      feedback = document.createElement("span");
+      feedback.className = "copy-feedback";
+      feedback.textContent = "Copied!";
+      button.parentElement.appendChild(feedback);
+    }
+    feedback.classList.add("show");
+    clearTimeout(feedback._timeoutId);
+    feedback._timeoutId = setTimeout(() => {
+      feedback.classList.remove("show");
+    }, 2000);
+  }
+
+  document.getElementById("checkBtn").addEventListener("click", async () => {
+    const loader = document.getElementById("loader");
+    const resultsDiv = document.getElementById("results");
+    const copyAllButtons = document.getElementById("copyAllButtons");
+    copyAllButtons.classList.add("hidden");
+    resultsDiv.innerHTML = "";
+    loader.classList.remove("hidden");
+
+    const input = document.getElementById("urls").value.trim();
+    if (!input) {
+      alert("Please enter some URLs.");
+      loader.classList.add("hidden");
+      return;
+    }
+
+    const lines = input.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const groupedResources = groupLinks(lines);
+
+    const processedResources = await Promise.all(groupedResources.map(async (res) => {
+      let storeTitle = null;
+      let driveTitle = null;
+      let driveStatus = "Unknown";
+
+      if (res.driveUrl) {
+        const driveResult = await checkDriveLink(res.driveUrl);
+        driveStatus = driveResult.status;
+        if (driveStatus === "Valid") driveTitle = driveResult.name;
+      }
+
+      if (res.storeUrl) {
+        if (res.storeType === "youtube") {
+          storeTitle = await getYouTubeTitle(res.storeUrl);
+        } else if (res.storeType === "payhip") {
+          storeTitle = await getPayhipTitle(res.storeUrl);
+        }
+      }
+
+      const isValid = (driveStatus === "Valid") || (!!storeTitle);
+
+      let finalTitle = "";
+      if (driveStatus === "Valid" && driveTitle) {
+        finalTitle = driveTitle;
+      } else if (storeTitle) {
+        finalTitle = storeTitle;
+      } else {
+        finalTitle = "";
+      }
+
+      return {
+        ...res,
+        storeTitle,
+        driveTitle,
+        finalTitle,
+        isValid,
+        driveStatus,
+      };
+    }));
+
+    loader.classList.add("hidden");
+    resultsDiv.innerHTML = "";
+
+    const validResources = processedResources.filter(r => r.isValid);
+    const invalidResources = processedResources.filter(r => !r.isValid);
+
+    if (validResources.length) {
+      const validHeader = document.createElement("h3");
+      validHeader.textContent = "Valid Links";
+      validHeader.className = "text-xl font-bold text-green-600 mb-4 select-none";
+      resultsDiv.appendChild(validHeader);
+
+      validResources.forEach(r => {
+        const container = document.createElement("div");
+        container.className = "p-5 rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-md flex flex-col";
+
+        if (r.finalTitle) {
+          const titleEl = document.createElement("h2");
+          titleEl.textContent = r.finalTitle;
+          titleEl.className = "font-extrabold text-xl text-gray-900 dark:text-gray-100 select-text mb-4";
+          container.appendChild(titleEl);
+        }
+
+        const icon = document.createElement("span");
+        icon.textContent = "✅";
+        icon.className = "text-green-600 text-2xl self-start";
+        container.appendChild(icon);
+
+        const linksDiv = document.createElement("div");
+        linksDiv.className = "mt-4 space-y-2";
+
+        if (r.storeUrl) {
+          const storeLinkEl = createLinkElement(r.storeUrl);
+          linksDiv.appendChild(storeLinkEl);
+        }
+
+        if (r.driveUrl) {
+          if (r.storeUrl) {
+            linksDiv.appendChild(document.createElement("br"));
+          }
+          const driveLinkEl = createLinkElement(r.driveUrl);
+          linksDiv.appendChild(driveLinkEl);
+        }
+
+        container.appendChild(linksDiv);
+
+        // Copy button and feedback wrapper
+        const btnWrapper = document.createElement("div");
+        btnWrapper.className = "copy-btn-wrapper mt-5";
+
+        const copyBtn = document.createElement("button");
+        copyBtn.textContent = "Copy";
+        copyBtn.className = "bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-semibold px-4 py-2 rounded-lg shadow-md transition";
+        copyBtn.type = "button";
+        copyBtn.addEventListener("click", () => {
+          let textToCopy = "";
+          if (r.storeUrl) textToCopy += r.storeUrl;
+          if (r.driveUrl) {
+            if (textToCopy) textToCopy += "\n";
+            textToCopy += r.driveUrl;
+          }
+          if (!textToCopy && r.storeUrl === null && r.driveUrl === null) {
+            textToCopy = "";
+          }
+          navigator.clipboard.writeText(textToCopy).then(() => {
+            showCopiedFeedback(copyBtn);
+          });
+        });
+
+        btnWrapper.appendChild(copyBtn);
+
+        container.appendChild(btnWrapper);
+
+        resultsDiv.appendChild(container);
+      });
+    }
+
+    if (invalidResources.length) {
+      const invalidHeader = document.createElement("h3");
+      invalidHeader.textContent = "Invalid or Private Links";
+      invalidHeader.className = "text-xl font-bold text-red-600 mb-4 select-none";
+      resultsDiv.appendChild(invalidHeader);
+
+      invalidResources.forEach(r => {
+        const container = document.createElement("div");
+        container.className = "p-5 rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-md flex flex-col";
+
+        const titleEl = document.createElement("h2");
+        titleEl.textContent = r.finalTitle || "No Title Found";
+        titleEl.className = "font-extrabold text-xl text-gray-900 dark:text-gray-100 select-text mb-4";
+        container.appendChild(titleEl);
+
+        const icon = document.createElement("span");
+        icon.textContent = "❌";
+        icon.className = "text-red-600 text-2xl self-start";
+        container.appendChild(icon);
+
+        const linksDiv = document.createElement("div");
+        linksDiv.className = "mt-4 space-y-2";
+
+        if (r.storeUrl) {
+          const storeLinkEl = createLinkElement(r.storeUrl);
+          linksDiv.appendChild(storeLinkEl);
+        }
+
+        if (r.driveUrl) {
+          if (r.storeUrl) {
+            linksDiv.appendChild(document.createElement("br"));
+          }
+          const driveLinkEl = createLinkElement(r.driveUrl);
+          linksDiv.appendChild(driveLinkEl);
+        }
+
+        container.appendChild(linksDiv);
+
+        // Copy button and feedback wrapper
+        const btnWrapper = document.createElement("div");
+        btnWrapper.className = "copy-btn-wrapper mt-5";
+
+        const copyBtn = document.createElement("button");
+        copyBtn.textContent = "Copy";
+        copyBtn.className = "bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-semibold px-4 py-2 rounded-lg shadow-md transition";
+        copyBtn.type = "button";
+        copyBtn.addEventListener("click", () => {
+          let textToCopy = "";
+          if (r.storeUrl) textToCopy += r.storeUrl;
+          if (r.driveUrl) {
+            if (textToCopy) textToCopy += "\n";
+            textToCopy += r.driveUrl;
+          }
+          if (!textToCopy && r.storeUrl === null && r.driveUrl === null) {
+            textToCopy = "";
+          }
+          navigator.clipboard.writeText(textToCopy).then(() => {
+            showCopiedFeedback(copyBtn);
+          });
+        });
+
+        btnWrapper.appendChild(copyBtn);
+
+        container.appendChild(btnWrapper);
+
+        resultsDiv.appendChild(container);
+      });
+    }
+
+    if (validResources.length) {
+      document.getElementById("copyAllButtons").classList.remove("hidden");
+    } else {
+      document.getElementById("copyAllButtons").classList.add("hidden");
+    }
+  });
+
+  document.getElementById("clearBtn").addEventListener("click", () => {
+    document.getElementById("urls").value = "";
+    document.getElementById("results").innerHTML = "";
+    document.getElementById("copyAllButtons").classList.add("hidden");
+  });
+
+  document.getElementById("copyValid").addEventListener("click", () => {
+    const resultsDiv = document.getElementById("results");
+    const validLinks = Array.from(resultsDiv.querySelectorAll("h3"))
+      .filter(h3 => h3.textContent === "Valid Links")
+      .flatMap(h3 => {
+        const container = h3.nextElementSibling;
+        if (!container) return [];
+        return Array.from(resultsDiv.querySelectorAll(".p-5")).filter(div => div.previousSibling === h3);
+      });
+
+    // Better approach: copy all valid links from processed resources shown
+    const allValid = [];
+    document.querySelectorAll("#results > div.p-5").forEach(div => {
+      const icon = div.querySelector("span");
+      if (icon && icon.textContent === "✅") {
+        const links = div.querySelectorAll("a");
+        links.forEach(a => allValid.push(a.href));
+      }
+    });
+
+    if (allValid.length > 0) {
+      navigator.clipboard.writeText(allValid.join("\n")).then(() => {
+        alert("All valid links copied!");
+      });
+    } else {
+      alert("No valid links found to copy.");
+    }
+  });
+
+  document.getElementById("copyInvalid").addEventListener("click", () => {
+    const allInvalid = [];
+    document.querySelectorAll("#results > div.p-5").forEach(div => {
+      const icon = div.querySelector("span");
+      if (icon && icon.textContent === "❌") {
+        const links = div.querySelectorAll("a");
+        links.forEach(a => allInvalid.push(a.href));
+      }
+    });
+
+    if (allInvalid.length > 0) {
+      navigator.clipboard.writeText(allInvalid.join("\n")).then(() => {
+        alert("All invalid links copied!");
+      });
+    } else {
+      alert("No invalid links found to copy.");
+    }
+  });
+</script>
+
+</body>
+</html>
